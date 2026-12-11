@@ -89,7 +89,7 @@ module bdi_top (
     assign D = (sys_port && !RD_n) ? {intrq, drq, 6'h3F} : 8'bz;
 
     // ---- drive ----
-    fdd_glue glue (.clk(SYSCLK), .rdata_n(RDATA_n), .rclk(rclk), .rawread_n(rawread_n),
+    fdd_glue glue (.clk(SYSCLK), .half_alt(1'b0), .rdata_n(RDATA_n), .rclk(rclk), .rawread_n(rawread_n),
                    .wd(wd && wg), .early(early), .late(late), .tg43(tg43), .wdata_n(WDATA_n));
     always @(posedge SYSCLK) begin
         {STEP, DIRC, WG, HLD} <= {step, dirc, wg, hld};

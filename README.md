@@ -58,6 +58,12 @@ for FPGAs.
 - `rtl/vg93-microcode-rom.hex` — ПЗУ микрокода (`$readmemh`).
 - `epm570/` — проект Quartus для MAX II EPM570 (микрокод в UFM, обвязка Beta Disk как у Pentagon 1024zp, сепаратор
   и предкомпенсация для дисковода, подключённого напрямую); общий код берёт из `rtl/`.
+  `epm570/fdd_glue.v`: вход `half_alt` и параметр `HALF_ALT` — второй полупериод RCLK для хоста, который
+  переключает SYSCLK на ходу (например, 28 / 24 МГц); при постоянном SYSCLK вход заземляется.
+- `sim/` — тесты обвязки EPM570 (iverilog 12, `sim/run_sim.sh`, около минуты): `tb_bdi_top` — `bdi_top` с шиной Z80
+  3,5 МГц и моделью дисковода (MFM-дорожка, шаги, индекс, скорость ±2 %): Restore, Read Sector, Write Sector с
+  разбором /WDATA обратно; `tb_fdd_glue` — захват сепаратора при переключении SYSCLK (`half_alt`). Модель
+  собирается с макросами `epm570/vg93_config.vh` и ПЗУ микрокода из `rtl/`.
 - `datasheet/fd1793_1818vg93.md` (английский) и `datasheet/fd1793_1818vg93_ru.md` (русский) — даташит, исправленный по кристаллу: все ошибки и противоречия даташита
   WD FD179X-02 исправлены, описано реальное поведение микросхемы, список исправлений; приложение — микропрограмма
   (формат микрослова, микрооперации, всё ПЗУ). `datasheet/microcode/` — дамп ПЗУ и листинг с расшифровкой dr.Titus.
@@ -70,6 +76,12 @@ for FPGAs.
 - `epm570/` — a Quartus project for a MAX II EPM570 (microcode in the UFM, Beta Disk glue as on the Pentagon 1024zp,
   data separator and write precompensation for a drive wired straight to the device); takes the common code from
   `rtl/`.
+  `epm570/fdd_glue.v`: the `half_alt` input and the `HALF_ALT` parameter — a second RCLK half period for a host that
+  switches SYSCLK at run time (e.g. 28 / 24 MHz); tie the input low with a fixed SYSCLK.
+- `sim/` — tests of the EPM570 glue (iverilog 12, `sim/run_sim.sh`, about a minute): `tb_bdi_top` — `bdi_top` with a
+  3.5 MHz Z80 bus and a model of a drive (MFM track, steps, index, speed ±2 %): Restore, Read Sector, Write Sector
+  with /WDATA decoded back; `tb_fdd_glue` — the separator locking while SYSCLK is switched (`half_alt`). The model is
+  built with the macros of `epm570/vg93_config.vh` and the microcode ROM of `rtl/`.
 - `datasheet/fd1793_1818vg93.md` (English) and `datasheet/fd1793_1818vg93_ru.md` (Russian) — the datasheet corrected to the die: every error and contradiction of the WD FD179X-02
   datasheet fixed, the real behaviour of the chip described, the list of corrections; appendix — the microprogram
   (microword format, micro-operations, the whole ROM). `datasheet/microcode/` — the ROM dump and dr.Titus's decoded
@@ -88,6 +100,21 @@ for FPGAs.
    - `WD` — комбинационный, как на кристалле: перед выводом ПЛИС к дисководу пропустите его через триггер, иначе
      иголки на фронтах SYSCLK дисковод запишет как лишние переходы.
 3. Макросы — см. раздел «Макросы сборки» ниже.
+4. Хост с быстрым (турбо) CPU — модель ведёт себя как микросхема, поэтому то, что на 3,5 МГц выполняется само собой,
+   при CPU 7…28 МГц должна обеспечить обвязка:
+   - Между записями в регистры — не меньше двух периодов F1 (8 мкс MFM при CLK 1 МГц): все регистры пишутся через
+     одну входную защёлку REG_DAL_IN (даташит, §4.2). TR-DOS пишет регистр сектора и сразу за ним команду; в турбо
+     второй байт замещает первый, и команда уходит с чужим номером сектора. Держите CPU (WAIT) после записи в регистр
+     VG93 и не показывайте модели следующее обращение (/CS), пока не пройдёт ~9…10 мкс (10 фронтов CLK с запасом):
+     удержанная запись иначе перезапишет REG_DAL_IN.
+   - Программные таймауты: TR-DOS 5.04T ждёт INTRQ / DRQ в цикле по #3FD5 (4 × 65536 витков по 51 такт — 3,8 с на
+     3,5 МГц), на 28 МГц это 0,5 с — меньше, чем раскручивается остановленный дисковод, и DOS пишет NO DISC. Помогает
+     не ускорять обращения к портам ВГ (#1F…#7F, #FF) сверх темпа CPU 3,5 МГц: обвязка копит «долг» времени между
+     обращениями и держит CPU (WAIT) на следующем, пока долг не погашен. На 3,5 МГц CPU не ждёт никогда.
+   - Цикл подтверждения прерывания (IORQ вместе с M1) — не обращение к портам: если дешифратор портов берёт любой
+     IORQ, исключите INTA сами, иначе он попадёт и в защёлку, и в счёт времени.
+   Пример такой обвязки (Z80 на 28 / 24 МГц, модель и сепаратор на такте CPU): `hrdy_fdc.v` ядра Profi для Karabas Go,
+   https://github.com/andykarpov/karabas-go-core-profi/tree/master/src/rtl/vg93 .
 
 ## How to use
 
@@ -102,6 +129,23 @@ for FPGAs.
    - `WD` is combinational, as on the die: register it before an FPGA pin to a drive, or its glitches at the SYSCLK
      edges are written as extra flux transitions.
 3. Macros — see "Build macros" below.
+4. A host with a fast (turbo) CPU — the model behaves as the chip does, so what a 3.5 MHz CPU gets for free has to
+   come from the glue at 7..28 MHz:
+   - Register writes at least two F1 periods apart (8 us MFM at CLK 1 MHz): all registers are written through the
+     one input latch REG_DAL_IN (datasheet, section 4.2). TR-DOS writes the sector register and the command right
+     after it; in turbo the second byte replaces the first and the command runs with a wrong sector number. Hold the
+     CPU (WAIT) after a write to a VG93 register and keep the next access (/CS) from the model for ~9..10 us (10 CLK
+     edges with a margin): a held write would load REG_DAL_IN.
+   - Software time-outs: TR-DOS 5.04T waits for INTRQ / DRQ in a loop at #3FD5 (4 x 65536 turns of 51 T, 3.8 s at
+     3.5 MHz); at 28 MHz that is 0.5 s, shorter than a stopped drive takes to spin up, and DOS reports NO DISC. It
+     helps to keep the accesses to the FDC ports (#1F..#7F, #FF) no faster than those of a 3.5 MHz CPU: the glue
+     counts the time owed between accesses and holds the CPU (WAIT) on the next one until it is paid. At 3.5 MHz the
+     CPU never waits.
+   - The interrupt acknowledge (IORQ with M1) is not a port access: if the port decoder takes any IORQ, leave INTA
+     out, or it reaches the latch and the time count.
+   An example of such glue (a Z80 at 28 / 24 MHz, the model and the separator on the CPU clock): `hrdy_fdc.v` of the
+   Profi core for the Karabas Go,
+   https://github.com/andykarpov/karabas-go-core-profi/tree/master/src/rtl/vg93 .
 
 ## Макросы сборки
 

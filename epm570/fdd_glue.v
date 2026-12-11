@@ -12,11 +12,16 @@
 // Write: a WD pulse of the model starts one counter loaded with delay + width; /WDATA is low (registered) while the
 // counter is <= the width (6 steps = 240 ns). Delay 3 steps nominal; LATE / EARLY move it by 1 step (40 ns) outside
 // TG43, by 2 steps (80 ns) inside.
+// A host that switches SYSCLK at run time (a turbo board: 28 / 24 MHz) picks the RCLK half period with half_alt:
+// HALF while it is 0, HALF_ALT while it is 1 (both 2 us at their SYSCLK); the precompensation stays in steps.
+// Tie half_alt low with a fixed SYSCLK (HALF_ALT then does not matter).
 module fdd_glue #(
     parameter CE_HALF = 1,           // 1: count every other clk (SYSCLK 50 MHz -> 25 MHz steps), 0: every clk
-    parameter [5:0] HALF = 6'd50     // steps per RCLK half period (2 us): 50 at 25 MHz, 56 at 28 MHz (the DE1)
+    parameter [5:0] HALF = 6'd50,    // steps per RCLK half period (2 us): 50 at 25 MHz, 56 at 28 MHz (the DE1)
+    parameter [5:0] HALF_ALT = HALF  // the same while half_alt = 1: e.g. 48 at 24 MHz
 ) (
     input  wire clk,                 // SYSCLK, the model's clock
+    input  wire half_alt,            // 1: the RCLK half period is HALF_ALT steps (SYSCLK switched), 0: HALF
     input  wire rdata_n,             // /RDATA from the drive
     output reg  rclk = 1'b0,         // to the model: RCLK
     output wire rawread_n,           // to the model: /RAWREAD
@@ -26,7 +31,10 @@ module fdd_glue #(
     reg ce_t = 1'b0;                 // steps: every other clk (CE_HALF) or every clk
     always @(posedge clk) ce_t <= !ce_t;
     wire ce = CE_HALF ? ce_t : 1'b1;
-    localparam [6:0] CENTRE = HALF / 2 - 1;
+    localparam [5:0] HALF_END = HALF - 6'd1, HALF_ALT_END = HALF_ALT - 6'd1;
+    localparam [5:0] CENTRE = HALF / 2 - 1, CENTRE_ALT = HALF_ALT / 2 - 1;
+    wire [5:0] half_end = half_alt ? HALF_ALT_END : HALF_END;
+    wire [5:0] centre = half_alt ? CENTRE_ALT : CENTRE;
     // ---- separator ----
     reg [2:0] rs = 3'b111;           // input synchroniser
     reg rd = 1'b1, rd_d = 1'b1;      // filtered level
@@ -38,10 +46,10 @@ module fdd_glue #(
     wire pulse = rd_d && !rd;        // falling edge of /RDATA, one step
     assign rawread_n = !pulse;       // /RAWREAD: one step (2 SYSCLK)
     reg [5:0] cnt = 6'd0;            // phase in the RCLK half period, 0..HALF-1
-    wire [6:0] pull = {1'b0, cnt} + CENTRE;  // cnt + (C - cnt) / 2 = (cnt + C) / 2: half way to the centre
+    wire [6:0] pull = {1'b0, cnt} + {1'b0, centre};  // cnt + (C - cnt) / 2 = (cnt + C) / 2: half way to the centre
     always @(posedge clk) if (ce) begin
         if (pulse) cnt <= pull[6:1];
-        else if (cnt == HALF - 6'd1) begin cnt <= 6'd0; rclk <= !rclk; end
+        else if (cnt == half_end) begin cnt <= 6'd0; rclk <= !rclk; end
         else cnt <= cnt + 6'd1;
     end
 
